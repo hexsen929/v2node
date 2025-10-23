@@ -40,6 +40,7 @@ VERSION_ARG=""
 API_HOST_ARG=""
 NODE_ID_ARG=""
 API_KEY_ARG=""
+NODE_IDS_ARRAY=()
 
 parse_args() {
     while [[ $# -gt 0 ]]; do
@@ -47,7 +48,12 @@ parse_args() {
             --api-host)
                 API_HOST_ARG="$2"; shift 2 ;;
             --node-id)
-                NODE_ID_ARG="$2"; shift 2 ;;
+                shift
+                while [[ $# -gt 0 && ! "$1" =~ ^-- ]]; do
+                    NODE_IDS_ARRAY+=("$1")
+                    shift
+                done
+                ;;
             --api-key)
                 API_KEY_ARG="$2"; shift 2 ;;
             -h|--help)
@@ -218,10 +224,29 @@ check_status() {
     fi
 }
 
+generate_single_node_config() {
+    local api_host="$1"
+    local node_id="$2"
+    local api_key="$3"
+    local is_last="$4"
+    
+    local comma=""
+    if [[ "$is_last" != "true" ]]; then
+        comma=","
+    fi
+    
+    cat <<EOF
+        {
+            "ApiHost": "${api_host}",
+            "NodeID": ${node_id},
+            "ApiKey": "${api_key}",
+            "Timeout": 30
+        }${comma}
+EOF
+}
+
 generate_v2node_config() {
-        local api_host="$1"
-        local node_id="$2"
-        local api_key="$3"
+        local nodes_config="$1"
 
         mkdir -p /etc/v2node >/dev/null 2>&1
         cat > /etc/v2node/config.json <<EOF
@@ -232,12 +257,7 @@ generate_v2node_config() {
         "Access": "none"
     },
     "Nodes": [
-        {
-            "ApiHost": "${api_host}",
-            "NodeID": ${node_id},
-            "ApiKey": "${api_key}",
-            "Timeout": 30
-        }
+${nodes_config}
     ]
 }
 EOF
@@ -349,9 +369,19 @@ EOF
 
     if [[ ! -f /etc/v2node/config.json ]]; then
         # 如果通过 CLI 传入了完整参数，则直接生成配置并跳过交互
-        if [[ -n "$API_HOST_ARG" && -n "$NODE_ID_ARG" && -n "$API_KEY_ARG" ]]; then
-            generate_v2node_config "$API_HOST_ARG" "$NODE_ID_ARG" "$API_KEY_ARG"
-            echo -e "${green}已根据参数生成 /etc/v2node/config.json${plain}"
+        if [[ -n "$API_HOST_ARG" && ${#NODE_IDS_ARRAY[@]} -gt 0 && -n "$API_KEY_ARG" ]]; then
+            local nodes_config=""
+            local node_count=0
+            for node_id in "${NODE_IDS_ARRAY[@]}"; do
+                node_count=$((node_count + 1))
+                local is_last="false"
+                if [[ $node_count -eq ${#NODE_IDS_ARRAY[@]} ]]; then
+                    is_last="true"
+                fi
+                nodes_config="${nodes_config}$(generate_single_node_config "$API_HOST_ARG" "$node_id" "$API_KEY_ARG" "$is_last")"
+            done
+            generate_v2node_config "$nodes_config"
+            echo -e "${green}已根据参数生成 /etc/v2node/config.json (${#NODE_IDS_ARRAY[@]} 个节点)${plain}"
             first_install=false
         else
             cp config.json /etc/v2node/
@@ -411,7 +441,8 @@ EOF
             read -rp "节点通讯密钥: " api_key
 
             # 生成配置文件（覆盖可能从包中复制的模板）
-            generate_v2node_config "$api_host" "$node_id" "$api_key"
+            local single_config=$(generate_single_node_config "$api_host" "$node_id" "$api_key" "true")
+            generate_v2node_config "$single_config"
         else
             echo "${green}已跳过自动生成配置。如需后续生成，可执行: v2node generate${plain}"
         fi

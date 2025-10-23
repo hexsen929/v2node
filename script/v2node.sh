@@ -429,10 +429,29 @@ show_v2node_version() {
     fi
 }
 
+generate_single_node_config() {
+    local api_host="$1"
+    local node_id="$2"
+    local api_key="$3"
+    local is_last="$4"
+    
+    local comma=""
+    if [[ "$is_last" != "true" ]]; then
+        comma=","
+    fi
+    
+    cat <<EOF
+        {
+            "ApiHost": "${api_host}",
+            "NodeID": ${node_id},
+            "ApiKey": "${api_key}",
+            "Timeout": 30
+        }${comma}
+EOF
+}
+
 generate_v2node_config() {
-        local api_host="$1"
-        local node_id="$2"
-        local api_key="$3"
+        local nodes_config="$1"
 
         mkdir -p /etc/v2node >/dev/null 2>&1
         cat > /etc/v2node/config.json <<EOF
@@ -443,12 +462,7 @@ generate_v2node_config() {
         "Access": "none"
     },
     "Nodes": [
-        {
-            "ApiHost": "${api_host}",
-            "NodeID": ${node_id},
-            "ApiKey": "${api_key}",
-            "Timeout": 30
-        }
+${nodes_config}
     ]
 }
 EOF
@@ -473,12 +487,36 @@ generate_config_file() {
     # 交互式收集参数，提供示例默认值
     read -rp "面板API地址[格式: https://example.com/]: " api_host
     api_host=${api_host:-https://example.com/}
-    read -rp "节点ID: " node_id
-    node_id=${node_id:-1}
-    read -rp "节点通讯密钥: " api_key
-
-    # 生成配置文件（覆盖可能从包中复制的模板）
-    generate_v2node_config "$api_host" "$node_id" "$api_key"
+    
+    read -rp "是否配置多个节点? (y/n) [n]: " multi_node
+    multi_node=${multi_node:-n}
+    
+    if [[ "$multi_node" == "y" || "$multi_node" == "Y" ]]; then
+        read -rp "输入所有节点ID (空格分隔，如: 1 2 3): " node_ids
+        IFS=' ' read -ra NODE_IDS <<< "$node_ids"
+        
+        read -rp "节点通讯密钥: " api_key
+        
+        local nodes_config=""
+        local node_count=0
+        for node_id in "${NODE_IDS[@]}"; do
+            node_count=$((node_count + 1))
+            local is_last="false"
+            if [[ $node_count -eq ${#NODE_IDS[@]} ]]; then
+                is_last="true"
+            fi
+            nodes_config="${nodes_config}$(generate_single_node_config "$api_host" "$node_id" "$api_key" "$is_last")"
+        done
+        generate_v2node_config "$nodes_config"
+        echo -e "${green}已生成 ${#NODE_IDS[@]} 个节点的配置${plain}"
+    else
+        read -rp "节点ID: " node_id
+        node_id=${node_id:-1}
+        read -rp "节点通讯密钥: " api_key
+        
+        local single_config=$(generate_single_node_config "$api_host" "$node_id" "$api_key" "true")
+        generate_v2node_config "$single_config"
+    fi
 }
 
 # 放开防火墙端口
